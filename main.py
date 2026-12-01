@@ -1,418 +1,2 @@
-import json, os, sys, urllib.request as U
-
-E = os.environ["MAKEFUN_ENV_URL"]
-
-
-def P(p, b):
-    r = U.Request(E + p, data=json.dumps(b).encode(), headers={"content-type": "application/json"})
-    return json.load(U.urlopen(r))
-
-
-F = "abcdefgh"
-STEP = [[-1] * 4 for _ in range(32)]
-JUMP = [[(-1, -1)] * 4 for _ in range(32)]
-GM = [0] * 32
-for i in range(32):
-    r = i >> 2
-    f = 2 * (i & 3) + (r & 1)
-    for d, (dr, df) in enumerate(((-1, -1), (-1, 1), (1, -1), (1, 1))):
-        a, b = r + dr, f + df
-        if 0 <= a < 8 and 0 <= b < 8:
-            STEP[i][d] = a * 4 + (b >> 1)
-            c, e = r + 2 * dr, f + 2 * df
-            if 0 <= c < 8 and 0 <= e < 8:
-                JUMP[i][d] = (a * 4 + (b >> 1), c * 4 + (e >> 1))
-                GM[i] |= 1 << (a * 4 + (b >> 1))
-
-LB = {1 << i: i for i in range(32)}
-FW = ((2, 3), (0, 1))
-CR = (7, 0)
-SK = [tuple(t for t in STEP[i] if t >= 0) for i in range(32)]
-SM = [[tuple(STEP[i][d] for d in FW[s] if STEP[i][d] >= 0) for i in range(32)] for s in (0, 1)]
-GMK = GM
-GMM = [[GM[i] for i in range(32)] for s in (0, 1)]
-for i in range(32):
-    m = 0
-    for d in (2, 3):
-        a = JUMP[i][d][0]
-        if a >= 0:
-            m |= 1 << a
-    GMM[0][i] = m
-    m = 0
-    for d in (0, 1):
-        a = JUMP[i][d][0]
-        if a >= 0:
-            m |= 1 << a
-    GMM[1][i] = m
-
-
-def parse(t):
-    B = W = K = 0
-    for i, c in enumerate(t[:32]):
-        if c in "bB":
-            B |= 1 << i
-            if c == "B":
-                K |= 1 << i
-        elif c in "wW":
-            W |= 1 << i
-            if c == "W":
-                K |= 1 << i
-    s, q = t[33:].split()
-    return B, W, K, 1 if s == "w" else 0, int(q)
-
-
-def capof(B, W, K, s):
-    """Whether the side has a capture; a cheap over-approximation of the jump test."""
-    us, th = (B, W) if s == 0 else (W, B)
-    g = GMM[s]
-    m = us
-    while m:
-        i = (m & -m).bit_length() - 1
-        m &= m - 1
-        if th & (GMK[i] if (K >> i) & 1 else g[i]):
-            return 1
-    return 0
-
-
-def hasstep(B, W, K, s):
-    us = (B, W)[s]
-    occ = B | W
-    m = us
-    while m:
-        i = (m & -m).bit_length() - 1
-        m &= m - 1
-        for t in (SK[i] if (K >> i) & 1 else SM[s][i]):
-            if not (occ >> t) & 1:
-                return 1
-    return 0
-
-
-def gen(B, W, K, s, capt=None):
-    us, th = (B, W) if s == 0 else (W, B)
-    occ = B | W
-    out = []
-    fw = FW[s]
-    if not (capof(B, W, K, s) if capt is None else capt):
-        m = us
-        while m:
-            i = (m & -m).bit_length() - 1
-            m &= m - 1
-            for t in (SK[i] if (K >> i) & 1 else SM[s][i]):
-                if not (occ >> t) & 1:
-                    out.append(i | t << 5)
-        return out
-    cr = CR[s]
-
-    def go(st, i, rem, kg):
-        any_ = 0
-        for d in ((0, 1, 2, 3) if kg else fw):
-            a, l = JUMP[i][d]
-            if a >= 0 and (th >> a) & 1 and not (occ >> l) & 1 and not (rem >> a) & 1:
-                any_ = 1
-                if kg or (l >> 2) != cr:
-                    go(st, l, rem | 1 << a, kg)
-                else:
-                    out.append(st | l << 5 | (rem | 1 << a) << 11)
-        if not any_ and rem:
-            out.append(st | i << 5 | rem << 11)
-
-    m = us
-    while m:
-        i = (m & -m).bit_length() - 1
-        m &= m - 1
-        go(i, i, 0, (K >> i) & 1)
-    if out:
-        return list(dict.fromkeys(out)) if len(out) > 1 else out
-    return steps(B, W, K, s, us, occ, out, fw)
-
-
-def steps(B, W, K, s, us, occ, out, fw):
-    m = us
-    while m:
-        i = (m & -m).bit_length() - 1
-        m &= m - 1
-        for t in (SK[i] if (K >> i) & 1 else SM[s][i]):
-            if not (occ >> t) & 1:
-                out.append(i | t << 5)
-    return out
-
-
-def genp(B, W, K, s):
-    """Move generation with the path of squares, for the root move's text."""
-    us, th = (B, W) if s == 0 else (W, B)
-    occ = B | W
-    out = []
-    path = []
-    fw = FW[s]
-    cr = CR[s]
-
-    def add(st, l, rem):
-        out.append((st | l << 5 | rem << 11, tuple(path)))
-
-    def go(st, i, rem, kg):
-        any_ = 0
-        for d in ((0, 1, 2, 3) if kg else fw):
-            a, l = JUMP[i][d]
-            if a >= 0 and (th >> a) & 1 and not (occ >> l) & 1 and not (rem >> a) & 1:
-                any_ = 1
-                path.append(l)
-                if kg or (l >> 2) != cr:
-                    go(st, l, rem | 1 << a, kg)
-                else:
-                    add(st, l, rem | 1 << a)
-                path.pop()
-        if not any_ and rem:
-            add(st, i, rem)
-
-    m = us
-    while m:
-        i = (m & -m).bit_length() - 1
-        m &= m - 1
-        path.append(i)
-        go(i, i, 0, (K >> i) & 1)
-        path.pop()
-    if out:
-        return out
-    m = us
-    while m:
-        i = (m & -m).bit_length() - 1
-        m &= m - 1
-        path.append(i)
-        for t in (SK[i] if (K >> i) & 1 else SM[s][i]):
-            if not (occ >> t) & 1:
-                path.append(t)
-                add(i, t, 0)
-                path.pop()
-        path.pop()
-    return out
-
-
-RM = [15 << (4 * r) for r in range(8)]
-EVEN = sum(1 << (4 * r) for r in range(0, 8, 2))
-ODD = sum(1 << (4 * r) for r in range(1, 8, 2))
-ML = sum(1 << i for i in range(32) if i & 3 == 0)
-MR = sum(1 << i for i in range(32) if i & 3 == 3)
-FULL = (1 << 32) - 1
-EDGE = 0
-for i in range(32):
-    r = i >> 2
-    f = 2 * (i & 3) + (r & 1)
-    if r in (0, 7) or f in (0, 7):
-        EDGE |= 1 << i
-
-
-CEN = 0
-for i in range(32):
-    r = i >> 2
-    f = 2 * (i & 3) + (r & 1)
-    if r in (2, 3, 4, 5) and f in (2, 3, 4, 5):
-        CEN |= 1 << i
-EFILE = sum(1 << i for i in range(32) if (2 * (i & 3) + ((i >> 2) & 1)) in (0, 7))
-ADV = (0, 0, 2, 4, 7, 11, 16, 0)
-KI = [3 * min(2 * (i & 3) + ((i >> 2) & 1), 7 - (2 * (i & 3) + ((i >> 2) & 1))) + 3 * min(i >> 2, 7 - (i >> 2)) - 6 for i in range(32)]
-
-
-def ev(B, W, K, s):
-    mb, nb = B & ~K, W & ~K
-    mat = 100 * (mb.bit_count() - nb.bit_count()) + 130 * ((B & K).bit_count() - (W & K).bit_count())
-    pos = 3 * ((mb & CEN).bit_count() - (nb & CEN).bit_count())
-    pos -= (mb & EFILE).bit_count() - (nb & EFILE).bit_count()
-    for r in range(8):
-        pos += ADV[r] * ((mb & RM[r]).bit_count() - (nb & RM[7 - r]).bit_count())
-    pos += 8 * (((mb & RM[0]) & (1 << 2 | 1 << 6)).bit_count() - ((nb & RM[7]) & (1 << 25 | 1 << 29)).bit_count())
-    pos += 4 * (((mb & RM[0]) & 1 << 4).bit_count() - ((nb & RM[7]) & 1 << 27).bit_count())
-    m = B & K
-    while m:
-        i = (m & -m).bit_length() - 1
-        m &= m - 1
-        pos += KI[i]
-    m = W & K
-    while m:
-        i = (m & -m).bit_length() - 1
-        m &= m - 1
-        pos -= KI[31 - i]
-    v = mat + pos + mat * (24 - (B | W).bit_count()) // 96
-    return v if s == 0 else -v
-
-
-MATE = 30000
-LIM = int(os.environ.get("NODES", "15000"))
-N = [0]
-T = {}
-H = [0] * 2048
-K1 = [0] * 128
-K2 = [0] * 128
-
-
-class Cut(Exception):
-    pass
-
-
-def ab(B, W, K, s, q, cap, d, al, be, ply):
-    N[0] += 1
-    if N[0] > LIM:
-        raise Cut
-    if q > 39:
-        return 0
-    k = B | W << 32 | K << 64 | s << 96 | q << 97 | (cap << 105 if cap < 64 else 0)
-    e = T.get(k)
-    tm = -1
-    if e:
-        tm, ed, ef, es = e
-        if es > MATE - 100 or es < -MATE + 100:
-            es = es - ply if es > 0 else es + ply
-        if ed >= d and (ef == 0 or ef == 1 and es >= be or ef == 2 and es <= al):
-            return es
-    if ply > 90:
-        return ev(B, W, K, s)
-    capt = capof(B, W, K, s)
-    if d < 1:
-        if not capt:
-            if not hasstep(B, W, K, s):
-                return -MATE + ply
-            return ev(B, W, K, s)
-        M = gen(B, W, K, s, 1)
-        if not M:
-            return -MATE + ply
-        if not M[0] >> 11:
-            return ev(B, W, K, s)
-    else:
-        M = gen(B, W, K, s, capt)
-        if not M:
-            return -MATE + ply
-    if cap < 1:
-        return 0
-    if d <= 3 and not capt:
-        e0 = ev(B, W, K, s)
-        if e0 - 80 * d >= be:
-            return e0
-    if tm < 0 and d >= 4:
-        d -= 1
-    hb = s << 10
-    e0 = None
-    if d == 1 and not capt:
-        e0 = ev(B, W, K, s)
-    if len(M) > 1:
-        cr = CR[s]
-        k1, k2 = K1[ply], K2[ply]
-
-        def key(m):
-            if m == tm:
-                return 1 << 30
-            r = m >> 11
-            if r:
-                return (r.bit_count() * 4 + (r & K).bit_count()) << 20
-            if m == k1:
-                return 1 << 19
-            if m == k2:
-                return 1 << 18
-            return H[hb | (m & 31) << 5 | (m >> 5 & 31)]
-
-        M.sort(key=key, reverse=True)
-    a0 = al
-    best = -MATE - 1
-    bm = M[0]
-    cr = CR[s]
-    i0 = 0
-    for m in M:
-        i, l, rem = m & 31, m >> 5 & 31, m >> 11
-        bi, bl = 1 << i, 1 << l
-        if s == 0:
-            nB, nW = (B ^ bi ^ bl) & ~rem, W & ~rem
-        else:
-            nW, nB = (W ^ bi ^ bl) & ~rem, B & ~rem
-        nK = (K & ~bi & ~rem) | (bl if (K >> i) & 1 or (l >> 2) == cr else 0)
-        if i0 == 0:
-            i0 = 1
-            sc = -ab(nB, nW, nK, s ^ 1, 0 if rem else q + 1, cap - 1, d - 1, -be, -al, ply + 1)
-        else:
-            if e0 is not None and al > -MATE + 200 and e0 + 120 <= al and not rem:
-                continue
-            nd = d - 1
-            if d > 2 and not rem and i0 > 2:
-                nd = d - 2
-            sc = -ab(nB, nW, nK, s ^ 1, 0 if rem else q + 1, cap - 1, nd, -al - 1, -al, ply + 1)
-            if al < sc < be:
-                sc = -ab(nB, nW, nK, s ^ 1, 0 if rem else q + 1, cap - 1, d - 1, -be, -al, ply + 1)
-        i0 += 1
-        if sc > best:
-            best, bm = sc, m
-            if sc > al:
-                al = sc
-                if al >= be:
-                    if not rem:
-                        K2[ply] = K1[ply]
-                        K1[ply] = m
-                        H[hb | i << 5 | l] += d * d
-                    break
-    if len(T) > 400000:
-        T.clear()
-    st = best + ply if best > MATE - 100 else best - ply if best < -MATE + 100 else best
-    T[k] = (bm, d, 0 if best <= a0 else 1 if best >= be else 2, st)
-    return best
-
-
-def name(i):
-    return F[2 * (i & 3) + (i >> 2 & 1)] + str((i >> 2) + 1)
-
-
-def pick(B, W, K, s, q, plies):
-    N[0] = 0
-    R = genp(B, W, K, s)
-    if len(R) == 1:
-        return "".join(map(name, R[0][1]))
-    moves = [m for m, _ in R]
-    order = moves
-    score = {}
-    best = moves[0]
-    cap = 400 - plies
-    cr = CR[s]
-    for d in range(1, 40):
-        try:
-            al = -MATE - 1
-            cur = order[0]
-            first = 1
-            for m in order:
-                i, l, rem = m & 31, m >> 5 & 31, m >> 11
-                bi, bl = 1 << i, 1 << l
-                if s == 0:
-                    nB, nW = (B ^ bi ^ bl) & ~rem, W & ~rem
-                else:
-                    nW, nB = (W ^ bi ^ bl) & ~rem, B & ~rem
-                nK = (K & ~bi & ~rem) | (bl if (K >> i) & 1 or (l >> 2) == cr else 0)
-                if first:
-                    first = 0
-                    sc = -ab(nB, nW, nK, s ^ 1, 0 if rem else q + 1, cap - 1, d - 1, -MATE - 1, -al, 1)
-                else:
-                    sc = -ab(nB, nW, nK, s ^ 1, 0 if rem else q + 1, cap - 1, d - 1, -al - 1, -al, 1)
-                    if al < sc:
-                        sc = -ab(nB, nW, nK, s ^ 1, 0 if rem else q + 1, cap - 1, d - 1, -MATE - 1, -sc, 1)
-                score[m] = sc
-                if sc > al:
-                    al, cur = sc, m
-            best = cur
-            if os.environ.get("DBG"):
-                print("d", d, "n", N[0], file=sys.stderr)
-            order = sorted(moves, key=lambda m: -score.get(m, 0))
-            if al > MATE - 100:
-                break
-        except Cut:
-            break
-    for m, p in R:
-        if m == best:
-            return "".join(map(name, p))
-    return "".join(map(name, R[0][1]))
-
-
-while True:
-    g = P("/game", {})
-    if g["status"] == "done":
-        break
-    while g["status"] == "your_move":
-        B, W, K, s, q = parse(g["position"])
-        t = pick(B, W, K, s, q, g["plies"])
-        if t not in g["legal_moves"]:
-            t = g["legal_moves"][0]
-        g = P("/move", {"game": g["game"], "move": t})
-    print("game", g["game"], g.get("outcome"), g.get("reason"), file=sys.stderr)
-print("done", g.get("wins"), g.get("draws"), g.get("losses"), file=sys.stderr)
+#coding:l1
+import lzma;exec(lzma.decompress('\0@\0\0|0\0\0\0\0\0\0\x004œ%Å¯^´Ìû•2h1$£41f*Ìx‹´\\vôS&4À1ÿ£A´¬½Æv·¯AJE\'A]kÍW}w8o%îWŠÀYÊ·\rdQ\rÓèaş’¾6¾½ƒQl"ØRâÀMÃ;zXYA±£¤\rÛêKòûä_Öü§Í	IˆsêZFæãS%ó°HTê<p>Z†>^!C$Zı}-İÀ¸Oá…–õ5Q°pe%e*İ4èÓJ5I—:Š™â04EüöÇ×…Òï‘{˜†¹v±­	^w#,ÎÿØØ\'ğ~³ê³îñ_ÿ şÌeOq;@÷ƒÚmÍşw}¥KÛŠt6šq˜€F.€²ÅIr_Ã™tG€FX¢Ñ­Ôô3¡«Š×hÕ­l¿\n¾¤•Ó€‚”û6Éc)Í5c£Â>;ˆ0°pfreûªÇ>ä%èüƒLã%Á)û>s¬ÀMyP_éôĞ‘Q[¤ù@şœ8š\'Õ‰	ı¡şS­Óş¾Ñ”/ÜóÙHL@ÏGˆ‹ÿÇ#ôBY*?5±#TUÇocñ7ˆWëÛg8^³	Âå—Õ¼Ù’š—%Ğ‘l«‡©ÔŞìÜéğg¡ã±´ñ½ëjºÃ¾¿E"¹®‚m\rĞÄHèîY_n>Ş<áÇõ5Å½1­%<€2&}Dş\'V·\'¯î’äÛ(T‹vè”ªQÛo?]@®\'‡¨.ŞfÅtC…æŸÙÈ’¯Şb·¯ìÂz]…*Ïÿ¢»ŞÂ4Ú=%ü“¬½ßOÚ©ùä•K¶\\uJ~œş1bl$†N)²ØŠù”$qÃB¥a¿—tÙŠ»ÉX©™¾ggØ€U–˜ï&[8Èj^¯½úÍ›w¼¥‘ª°œ½3åÚ¥×;7®‚^ÅQã”†@7ë“H²“c„éò{CBàÓßœ¿›Å\0sõÁÔ>V®dAŠ„ñÊ“’UZÖíÏ‰sÖøéx|FæIÅQ·ñ\n\\Ñ5¯mE#Á²ÒgÛò`æíäÚ+5Õ¶0W¿+„®| `‡d†Ø·Es¯Mfp-Økğ\n}blõ×Œ(ıÓòn\nBî²µ”9´\nÉ>yMÃ½e,SŒGdfO¬	f"])J1mÃ¶’(2\0+_’§=,tJÂ°0œb< GşTìÿ»g\\¶Â#ßuD=GWC-¹­bcëÌ¶\0>Å3J;/ÇämJU´Ÿ*Ïü›¯ãÇs‰ÙŒz`Õ”d­;ZJìÚ\\°>ÙG£©©\0w}Ä±ú®\r	Fwûj7`u†d.ÿxvØJfÛôe^Ÿ\nPâï€l\\ñH¾<´dÆ8¼ïlo:<yÉŒ1iµ>Ò¦Rmõğ*OqÜ¸f4Gƒ¯–Ï‡ Ë×Yb Óñ)\\¹“…ŠìCİ­õŒ±ú¢Ç%35Y®}êVó†’:úµÜ…i’]>@ğ9îòå¢ÇU#À2&!`Peì…5\'º”´Å¿q«¼q¥ÿròĞ€†.`]<ª_µ:€¾şIÔ‡ÒToEVìúå9\\ÅëºßÁêEeËr/Bƒÿé¯oöÿ±ÎAãëˆ …ÜØL#‘OÚÒ-w{Jø1UÔ“k6{ƒ\0ôHİ~Åó/PœÔÉø01[\'4=K5‹–ñ;y#|uâ†;9—uàÀØ^x¼©õFñ?”=Ê¤Ù,·Õ:Fìl›Û\rW*ÕK¼ÜÄ|Ïƒ\r°*^ÕÃ…=3@òvVjU>p¤€a˜À<íb×Ş‡è¾íæ¤<-üEf‡¥}„ÁkâÚşL×|=`”H-’m{ÚªQÂ!Ò­ÄÀ¡¹E¬Š#;àÅ”ïzZ³[ÔD‘X7ã7Ë†ğÈ¥V5…qWğˆ5_/œQà%l 7h×ûGBÈ‘èLp5dN]¼ö¦Ò¹yøñ7¼›æ#–§æâÂšñ[©é‰„Fşq·z±J€°l²ôÑÁ\noÁ·¹…;\':v˜ê¤öèà0õó-’‹‚l[g–ËùîAaÕ~-`?ÊŒ)–IÊ\r_*ŞzÍlF—‘Ípä“¤ü„3{dÚ"PMbµœüºÉMçf\'ŞåTç°4D9í±S{±5¡øC”ºåÁ‚ëÊp58(£öÛ\'ó‰ö“¥ğÆ_wãË%µ>˜}:\0&ƒ=\rR	ğ‰	)Ûv1N/º2ÃTT vÖr°:™‡Ç;d>“£r¢dÿ>sĞk¡Íx>NøñSoûPgl÷}ÖáÖÿ€6\'dVÙ:=î¡¼õğ»œÛ‚½zØ•úfàâØºsjäÊˆÌ¸Y•”îÍWy’ŠWÒ…_éCBX«¿n[†j[(mÿ1E±s9î<ji¤ÙĞ¤ÌÔ‚FHL¹éè·¿˜dMO1Èu‡’Æòã{¦İwUÄ±\rù\n¬pfô+‰êÜKDÓ˜y]ş<Qé§ñÇ|ã§£ qÍI¦A¬è¡ƒØ"ók`ï$5ADİ£r ›ÉÒ$ğ^Ua¿ª¿ñ’BõT-ö~—ó“)pU˜Á…7gÈ¡Q€è.¡®i¦„=¤ª:œjñ,¹†wª3âì©ÙŸ¸ÈeúŸÄ9g€q@•×èPXB\0Œ—ÌZÄN4êD¿QŸ9XäHB»ói+r\n5Â6Cé52¢e2Ùñn¨\\ˆªğÜ’b	€Üû¿˜öıÖêøG3"t‹Lu‹ès‹ŸY–£—æo:ï~"àQĞ4ÚşÍ@y¯wÆx&‰C~”ƒ_fÚ“öÊfî·è+Òlûî¡8Ó·†Ø?]cıË¢À„è´¢Í6‚ØZ¢:­pèxmåz°ãìhGŸ,Œ=fœ¹+m2£î?!ZcŸ@„<\n†Ùß"™­ÿøğ¶´"Zò4À>˜ìğ3ğx>½‰7}Éºï‰O+¬W+K–Çıó©NQ·v@£V¿4\'ÕŞh¹ã°tïìÎ6€NçºñÜ´jñ¡!ÓÅ|¾d ·;Şò&Á!#ñÿMj¾ —„‚ ßïÂÇ&÷\'\'?BœÙìuw¶.A‰˜ø³n1ñÂZ…àn´”`×:pØóÛ•ô¼¿B†ƒÉ	"]ìcñct‰¨VÂû†ËÅJ©\\ƒE¾pUğ†B…=ÙJ¯¸Ğõ;"éóFtú@2â(Ãz4ÏTq›¯	®:¾-¼½]%Ç-(–œ¬\r×2Qı-‹%íG#X)ë$&µù0^/ f³qã¶­º)`Q“úñ	©‚¼ZÄ+¼¥ñ+†Üs"ÖµC\næìÙ°R1LÚ|ï£İŠM6‰G#ó·öğ­èL½BÂŒ«ˆØS¬¢kÑGğ4]Î`^îdù%{j&ÉÛ#’aâ¯"æ…$N"£×‹¿f)Ls¡Æï=ˆùšO›(¥Àëb‘–÷Şç3NU™DMCº°ñç^Gººˆ‰|\r¼Û+«õ+ŠjX]\0ªøñÄ%Íl“Òg”á~8+™÷…•eç¿R7AGbÿXI^Äû=ñğQ7öHåëì †ß€åJR[&t¼4­^ì$…¢)?•(Š¼]™)Düuò(­wÈ1¼4wÒ®Ç¾"&Úrß %BØÕ	!?jyÿB‰üŠ\r¤ò b¼f\nO<3kA3>6 óÈ³uSÛš@\r¨½k™-øËù®<²7õŞÅÒÓƒÑÙël­ }DU”\\ƒ¹]ÁZïBÂ@ªåàRSW´t\\CŸÀ©Ä…3¤ÑttªQ6ªr´*ÂºÙ"á\\Hõƒ¡·0¹9¸§¼	 Ày±ãÁÛÄr†…8]Æ_lªIğìsÜ¥,Øá%Ô¢eVÒ¸xöİÌ¥MíPÉÕF0»kzºx;î0nÊ“siÃxTâöÍŒå	îÄÌ\'»Ÿ0M$\\-³«è/%ÌÂj ×ë¡Çgô6Ä.ìŞ½½ü©“-á†n„9³-×6ÍQ#EÍ®Hä[V˜hIdÇ*ş@–\0¥´±O=iX^ò89%¤æÏù¦C\'­y¬B•˜@S^ÊSÙäâÓÅ½X !d»·ç@ğó5)„Ào¼hÍù]`­c!?0‡_j‹ÊlÌ?Á‚K›8»úbà|Á·ô¥0 ÔŸİ}™Å7¹27‹¯-<8H{Å¤›q`M±¯ÍipI¬K‰¼VœÙÆañ4$äØX¡9YSÆ˜Gûè·ª]HNZ›äçô‹fÊ´Bä8­‘FªêıZU6ç¿@Xu.Çq!µSÃÇÙ{Õ\0'.encode('l1')))

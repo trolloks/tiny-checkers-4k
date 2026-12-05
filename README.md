@@ -8,8 +8,8 @@ A 4 KB Python checkers engine entered in make.fun's *The strongest checkers engi
 
 `main.py` is the whole engine: bitboard move generation, PVS with a transposition table,
 killers, history, LMR, reverse-futility and futility pruning, and an evaluation fitted to
-the engine's own deep-search scores. It searches a fixed 20,000 nodes a move, never a clock,
-so a replay plays the same moves.
+the engine's own deep-search scores. The board uses 36 bits so diagonal moves have fixed
+offsets. A 24-million-node trial budget allocates search deterministically across games.
 
 Run it with `MAKEFUN_ENV_URL` set to the competition environment; it plays the trial through
 that HTTP env and exits when the trial is over. MIT licensed.

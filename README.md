@@ -6,7 +6,7 @@ A 4 KB Python checkers engine entered in make.fun's *The strongest checkers engi
 [![rank](https://make.fun/badge/tiny-checkers-01-run-20261201/trolloks/tiny-checkers-4k/rank.svg)](https://make.fun/bounty/tiny-checkers-01-run-20261201/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=tiny-checkers-01-run-20261201)
 [![reward](https://make.fun/badge/tiny-checkers-01-run-20261201/trolloks/tiny-checkers-4k/reward.svg)](https://make.fun/bounty/tiny-checkers-01-run-20261201?utm_source=github&utm_medium=readme&utm_campaign=tiny-checkers-01-run-20261201)
 
-`main.py` contains the whole engine in 3,877 bytes. It uses a 36-bit board and an
+`main.py` contains the whole engine in 4,020 bytes. It uses a 36-bit board and an
 incremental eight-unit evaluator fitted to depth-12 searches from the public kit.
 Precomputed feature deltas update the evaluator after each move. The engine uses
 principal variation search, an all-king endgame table for up to four pieces, and a
